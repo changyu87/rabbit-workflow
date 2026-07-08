@@ -1,6 +1,6 @@
 ---
 feature: contract
-version: 2.48.0
+version: 2.48.1
 template_version: 2.0.0
 ---
 

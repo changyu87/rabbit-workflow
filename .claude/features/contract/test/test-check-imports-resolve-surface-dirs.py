@@ -65,6 +65,80 @@ try:
 finally:
     shutil.rmtree(TMPDIR, ignore_errors=True)
 
+# t3 (end-to-end): a <...> angle-bracket placeholder token MUST be skipped in
+# BOTH the @<path> import loop and the .claude/<surface>/<name> loop, while a
+# genuine (non-placeholder) missing path in the same doc is still flagged.
+TMPDIR = tempfile.mkdtemp()
+try:
+    fdir = os.path.join(TMPDIR, "fake-feature")
+    docs = os.path.join(fdir, "docs")
+    os.makedirs(docs, exist_ok=True)
+    with open(os.path.join(docs, "spec.md"), "w") as f:
+        f.write(
+            "Genuine missing path: `.claude/features/foo/scripts/real-missing.py`.\n"
+            "Placeholder claude-path: `.claude/features/rabbit-auto-evolve/scripts/<x>.py`.\n"
+            "Placeholder at-import: @./.claude/features/bar/<name>.py\n"
+        )
+
+    subprocess.run(["git", "init", "-q", TMPDIR], capture_output=True)
+    env = os.environ.copy()
+    env["RABBIT_ROOT"] = TMPDIR
+
+    proc = subprocess.run(
+        ["python3", SCRIPT, fdir],
+        capture_output=True, text=True, env=env,
+    )
+    out = proc.stdout + proc.stderr
+    if proc.returncode == 0:
+        print("FAIL t3: genuine missing path not detected (exit 0)", file=sys.stderr)
+        print(f"  output: {out}", file=sys.stderr)
+        FAIL = 1
+    elif "real-missing.py" not in out:
+        print("FAIL t3: genuine missing path absent from output", file=sys.stderr)
+        print(f"  output: {out}", file=sys.stderr)
+        FAIL = 1
+    elif "<x>" in out or "<name>" in out:
+        print("FAIL t3: <...> placeholder token was flagged (false positive)", file=sys.stderr)
+        print(f"  output: {out}", file=sys.stderr)
+        FAIL = 1
+    else:
+        print("PASS t3: <...> placeholder skipped while genuine missing path flagged")
+finally:
+    shutil.rmtree(TMPDIR, ignore_errors=True)
+
+# t4 (end-to-end): when the ONLY references are <...> placeholder tokens
+# (both loops), the check passes (exit 0) — placeholders are illustrative doc
+# tokens, not live file references.
+TMPDIR = tempfile.mkdtemp()
+try:
+    fdir = os.path.join(TMPDIR, "fake-feature")
+    docs = os.path.join(fdir, "docs")
+    os.makedirs(docs, exist_ok=True)
+    with open(os.path.join(docs, "spec.md"), "w") as f:
+        f.write(
+            "Only placeholders here.\n"
+            "claude-path: `.claude/features/rabbit-auto-evolve/scripts/<x>.py`\n"
+            "at-import: @./.claude/features/bar/<feature-name>.py\n"
+        )
+
+    subprocess.run(["git", "init", "-q", TMPDIR], capture_output=True)
+    env = os.environ.copy()
+    env["RABBIT_ROOT"] = TMPDIR
+
+    proc = subprocess.run(
+        ["python3", SCRIPT, fdir],
+        capture_output=True, text=True, env=env,
+    )
+    out = proc.stdout + proc.stderr
+    if proc.returncode != 0:
+        print("FAIL t4: placeholder-only doc flagged as failure (exit nonzero)", file=sys.stderr)
+        print(f"  output: {out}", file=sys.stderr)
+        FAIL = 1
+    else:
+        print("PASS t4: placeholder-only doc passes")
+finally:
+    shutil.rmtree(TMPDIR, ignore_errors=True)
+
 if FAIL:
     print("test-check-imports-resolve-surface-dirs: FAIL", file=sys.stderr)
     sys.exit(1)
