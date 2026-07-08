@@ -55,12 +55,13 @@ DOC_SURFACES = [SPEC, CONTRACT, SKILL]
 # governed TDD cycle for the per-feature spec reduction documented, #1189;
 # v0.9.1: sub-issue routing to consuming project's repo, #1206; v0.10.0:
 # --code is additive (docs AND code, not docs OR code), --docs-only as
-# escape hatch, #1207).
+# escape hatch, #1207; v0.11.0: additive no-touch / issues-only mode +
+# preflight-issues-target.py target-repo preflight gate, #1213).
 DOC_CEILING = {
-    SPEC: 383,
-    CONTRACT: 92,
-    SKILL: 402,
-    "__total__": 877,
+    SPEC: 494,
+    CONTRACT: 93,
+    SKILL: 472,
+    "__total__": 1059,
 }
 
 PASS = 0
@@ -157,6 +158,10 @@ REQUIRED_TOKENS = [
     # sub-issue routing to consuming project (issue #1206)
     "resolve-project-remote.py",
     "RABBIT_ISSUE_REPO",
+    # no-touch / issues-only mode + target-repo preflight (issue #1213)
+    "preflight-issues-target.py",
+    "--issues-only",
+    "--no-touch",
     # cross-feature relationships
     "rabbit-feature-touch",
     "tdd-subagent",
