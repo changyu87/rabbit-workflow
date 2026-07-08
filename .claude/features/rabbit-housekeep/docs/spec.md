@@ -1,6 +1,6 @@
 ---
 feature: rabbit-housekeep
-version: 0.10.0
+version: 0.11.0
 owner: rabbit-workflow team
 template_version: 2.0.0
 deprecation_criterion: when housekeeping is provided natively by the rabbit CLI as a first-class measured-reduction subcommand
@@ -36,6 +36,12 @@ named load-bearing tokens survive, guarding against load-bearing deletion
 (dropping a script name, schema field, exit code, decision table, or
 cross-reference).
 
+Independently of the edit dimensions above, an additive NO-TOUCH / ISSUES-ONLY
+mode (selected by `--issues-only` / `--no-touch`) runs the SAME verify-or-flag
+analysis but edits NOTHING: instead of removing prose or running the TDD code
+cycle, it files EVERY actionable finding as a GitHub issue in a resolved target
+repo. This is a pure audit — the default edit-in-place mode stays intact.
+
 ## Surface
 
 - `skills/rabbit-housekeep/SKILL.md` — the user-invocable skill.
@@ -50,6 +56,12 @@ cross-reference).
   wave sub-issues, ensuring sub-issues land in the consuming project's tracker
   (not the framework's). Reads `git remote get-url origin` from the project
   directory and parses SSH and HTTPS URL forms.
+- `scripts/preflight-issues-target.py` — deterministic target-repo preflight
+  gate for the no-touch / issues-only mode: resolves the target `owner/repo`
+  slug (a caller-specified repo, else the default via
+  `resolve-project-remote.py`), validates it is reachable/fileable, and emits
+  the machine-first `proceed` / `ask-user` / `abort` decision the mode gates on
+  BEFORE any scanning.
 - `scripts/measure-reduction.py` — deterministic per-artifact line accounting
   and before/after reduction diff.
 - `scripts/check-script-backed.py` — deterministic scan of a target feature's
@@ -223,6 +235,63 @@ parsed), `2` on invocation error (bad/empty JSON payload, missing `--pr`, bad
 subcommand). The script makes the DECISION; the SKILL performs the resulting
 `gh pr merge` on a `merge` decision.
 
+## No-touch / issues-only mode
+
+Selected by the `--issues-only` / `--no-touch` flag (documented in the SKILL's
+Inputs), this ADDITIVE mode runs the same two verify-or-flag dimensions — the
+coding-rules §6 prove-it-dead-or-flag scan and the spec-rules §4
+script-backed-orchestration scan (`check-script-backed.py`) — but makes ZERO
+working-tree changes to the scanned codebase: no prose removal, no TDD cycle, no
+edits of any kind. Because nothing is removed inline, EVERY actionable finding is
+filed as a GitHub issue in the resolved target repo — including what the
+edit-in-place mode would have removed as proven-dead, the unverifiable flags,
+AND the script-backed-orchestration findings. Filing reuses the rabbit-issue
+`file-item.py` script (a contract INVOKE, never an edit of rabbit-issue) with
+`RABBIT_ISSUE_REPO` set to the resolved slug so every finding routes to the
+target tracker. The default edit-in-place mode is untouched; this is a pure
+audit mode layered beside it.
+
+Target-repo resolution is the FIRST step of the mode — a PREFLIGHT GATE that
+runs BEFORE any scanning or analysis. The computed, mode-aware resolution is
+SCRIPT-tier (spec-rules §4): `scripts/preflight-issues-target.py` owns it and
+emits the decision the SKILL gates on. Resolution order:
+
+1. **Specified repo** — if the invocation names one or more target gh repos,
+   use them.
+2. **Default = the existing gh repo** — reuse existing machinery, do NOT
+   reinvent: `resolve-project-remote.py` resolves the consuming project's
+   `origin` remote to an `owner/repo` slug, and `file-item.py` routes to
+   `RABBIT_ISSUE_REPO` when set. Set `RABBIT_ISSUE_REPO` to the resolved slug.
+3. **Ask the user** — if there is no existing gh repo to resolve, ask the user
+   to provide one.
+4. **Abort** — if the user cannot provide a repo, OR no valid/reachable/fileable
+   gh repo can be resolved (not a git repo, no origin, unrecognized URL, repo
+   not reachable / not fileable), ABORT the mode and execution entirely: do no
+   scanning, make no edits, file nothing. Exit cleanly with a clear message.
+
+The preflight validates the target is reachable/fileable (e.g. `gh` auth + repo
+exists) before any analysis begins. The existing decomposition / parent-close
+linkage behavior is preserved for repo-wide targets where it still applies.
+
+## preflight-issues-target.py
+
+Deterministic, stdlib-only (full interface in the script docstring):
+
+- `resolve [--repo <slug> ...] [--project-dir <path>]` — resolve and validate
+  the target repo for the no-touch mode and print a decision object
+  `{"resolved": ["owner/repo", ...], "action": "proceed"|"ask-user"|"abort",
+  "reason": "<message>"}`. With one or more `--repo` slugs it validates each is
+  reachable/fileable and emits `proceed` (all valid) or `abort` (any invalid,
+  reason naming the bad slug). With no `--repo` it resolves the default via
+  `resolve-project-remote.py`; a reachable resolved slug yields `proceed`, an
+  unresolvable origin (not a git repo, no origin, unrecognized URL) yields
+  `ask-user`, and a resolved-but-unreachable/unfileable slug yields `abort`. The
+  `proceed` decision carries the slug the caller sets `RABBIT_ISSUE_REPO` to.
+
+Exit `0` on a printed decision, `2` on invocation error. The script makes the
+gate DECISION; the SKILL acts on it — scanning only on `proceed`, prompting on
+`ask-user`, and exiting cleanly without scanning/editing/filing on `abort`.
+
 ## Invariants
 
 1. `feature.json` MUST declare `status: "active"`, `version: "0.1.0"` or later,
@@ -335,6 +404,37 @@ subcommand). The script makes the DECISION; the SKILL performs the resulting
     with a `--no-automerge` opt-out, invoke `scripts/wave-automerge.py` for the
     decision, and merge the PR only on `decision: merge`.
 
+13. The SKILL.md MUST document an additive no-touch / issues-only mode selected
+    by the `--issues-only` / `--no-touch` flag, described in the skill's
+    **Inputs**. It MUST state the mode makes ZERO working-tree changes to the
+    scanned codebase (no prose removal, no TDD cycle, no edits) and instead files
+    EVERY actionable finding — across BOTH the coding-rules §6 prove-it-dead-or-flag
+    dimension and the spec-rules §4 script-backed-orchestration dimension,
+    including what edit-in-place would have proven-dead-and-removed — as a GitHub
+    issue via `file-item.py` with `RABBIT_ISSUE_REPO` set to the resolved target
+    slug. The default edit-in-place mode MUST remain intact (the mode is
+    additive, not a replacement), and filing MUST NOT edit rabbit-issue files (a
+    contract INVOKE).
+
+14. `scripts/preflight-issues-target.py` MUST provide a deterministic `resolve`
+    subcommand that resolves and validates the no-touch mode's target repo and
+    emits a decision object with an `action` of `proceed`, `ask-user`, or
+    `abort` plus the `resolved` slug list and a `reason`. It MUST honor the
+    resolution ORDER: a caller-specified `--repo` slug first, else the default
+    resolved via `resolve-project-remote.py` (setting the slug the caller assigns
+    to `RABBIT_ISSUE_REPO`); an unresolvable origin yields `ask-user`; and a
+    user-supplied-none OR an unreachable/unfileable/invalid target yields
+    `abort`. It MUST validate the target is reachable/fileable before `proceed`.
+    Bad invocation exits `2`.
+
+15. The SKILL.md MUST document the target-repo preflight as the FIRST step of the
+    no-touch mode — running BEFORE any scanning or analysis — invoking
+    `scripts/preflight-issues-target.py` and gating on its decision: scan and
+    file only on `proceed`, prompt the user on `ask-user`, and on `abort` exit
+    cleanly WITHOUT scanning, WITHOUT edits, and WITHOUT filing, emitting a clear
+    reason. The mode MUST preserve the existing decomposition / parent-close
+    linkage behavior for repo-wide targets where it still applies.
+
 ## Tests
 
 `test/run.py` invokes every `test-*.py` file under `test/`. Coverage:
@@ -372,6 +472,17 @@ subcommand). The script makes the DECISION; the SKILL performs the resulting
   merges, an honest `no-op` STILL merges, each failed HANDOFF gate / not-clean
   PR / red CI yields `leave-open` with the gate named in `reasons`, and a
   bad/empty JSON payload exits `2`.
+- `test-issues-only-mode.py` — E2E driving `preflight-issues-target.py resolve`
+  against fixture project trees (no live `gh` network calls — the reachability
+  probe is stubbed/injected): a specified `--repo` slug that validates yields
+  `action: proceed`, an invalid specified slug yields `action: abort` naming the
+  bad slug, a project dir whose `origin` resolves to a reachable slug yields
+  `proceed` with the slug in `resolved`, a project dir with no resolvable origin
+  yields `action: ask-user`, a resolved-but-unreachable slug yields
+  `action: abort`, and bad invocation exits `2`. It also asserts the SKILL.md
+  documents the `--issues-only` / `--no-touch` flag in **Inputs**, the
+  zero-working-tree-changes guarantee, the preflight-first gate invoking
+  `preflight-issues-target.py`, and the abort path.
 
 ## Out of Scope
 
