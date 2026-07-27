@@ -1,8 +1,8 @@
 {
   "name": "rabbit-housekeep",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "owner": "rabbit-workflow team",
-  "tdd_state": "test-green",
+  "tdd_state": "impl",
   "housekeeping_clean": true,
   "contiguous_invariants": true,
   "status": "active",
@@ -31,5 +31,6 @@
   "runtime": {},
   "configuration": [],
   "prompts": [],
-  "updated": "2026-06-04"
+  "updated": "2026-07-27",
+  "spec_no_change_reason": "bug fix #1217: _is_probably_text UTF-8 boundary false-negative; no spec behavior change, only decode-path correctness"
 }
