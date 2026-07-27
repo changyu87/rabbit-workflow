@@ -2,7 +2,7 @@
   "name": "rabbit-housekeep",
   "version": "0.4.1",
   "owner": "rabbit-workflow team",
-  "tdd_state": "impl",
+  "tdd_state": "test-green",
   "housekeeping_clean": true,
   "contiguous_invariants": true,
   "status": "active",
