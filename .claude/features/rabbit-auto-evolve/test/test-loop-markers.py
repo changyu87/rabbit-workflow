@@ -70,9 +70,16 @@ def fail_t(t: str, msg: str) -> None:
     fail_n += 1
 
 
-def _run(script: Path, args: list[str], repo_root: Path) -> subprocess.CompletedProcess:
+def _run(
+    script: Path,
+    args: list[str],
+    repo_root: Path,
+    extra_env: dict | None = None,
+) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["RABBIT_AUTO_EVOLVE_REPO_ROOT"] = str(repo_root)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, str(script), *args],
         env=env,
@@ -412,6 +419,96 @@ with tempfile.TemporaryDirectory() as td:
                f"stderr={r.stderr!r}")
     else:
         ok("end-tick/idempotent", "missing marker is no-op")
+
+# --- Inv 20 owner-scoped teardown (#1222) ---
+# end-tick.py must be owner-aware BY DEFAULT: it reads the running marker's
+# recorded owner PID (the durable owner the writer records, resolved the SAME
+# way via start-loop.py._durable_owner_pid — CLAUDE_SESSION_PID wins) and only
+# deletes the marker when that owner matches the current owner. A FOREIGN live
+# marker (a different tick's PID) is left intact so a heartbeat tick that skips
+# with reason `tick-running` can no longer clobber the in-flight tick's guard.
+# A PID-less/malformed marker is deleted (unknown-self safety). `--force` opts
+# into unconditional teardown for the `off` full-teardown caller.
+OWNER_PID = "424242"
+FOREIGN_PID = "999999"
+
+# --- t15: foreign-PID marker present -> left intact, exit 0 ---
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    running = td_path / ".rabbit-auto-evolve-running"
+    running.write_text(f"pid={FOREIGN_PID} ts=2026-01-01T00:00:00Z session")
+    r = _run(end_tick, [], td_path, extra_env={"CLAUDE_SESSION_PID": OWNER_PID})
+    if r.returncode != 0:
+        fail_t("end-tick/foreign-intact",
+               f"expected exit 0, got {r.returncode}; stderr={r.stderr!r}")
+    elif not running.exists():
+        fail_t("end-tick/foreign-intact",
+               "foreign-PID marker was deleted (should be left intact)")
+    else:
+        ok("end-tick/foreign-intact",
+           "foreign-PID marker left intact, exit 0")
+
+# --- t16: own-PID marker present -> deleted, exit 0 ---
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    running = td_path / ".rabbit-auto-evolve-running"
+    running.write_text(f"pid={OWNER_PID} ts=2026-01-01T00:00:00Z session")
+    r = _run(end_tick, [], td_path, extra_env={"CLAUDE_SESSION_PID": OWNER_PID})
+    if r.returncode != 0:
+        fail_t("end-tick/own-deleted",
+               f"expected exit 0, got {r.returncode}; stderr={r.stderr!r}")
+    elif running.exists():
+        fail_t("end-tick/own-deleted",
+               "own-PID marker still present (should be deleted)")
+    else:
+        ok("end-tick/own-deleted", "own-PID marker deleted, exit 0")
+
+# --- t17: --force deletes a foreign-PID marker unconditionally ---
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    running = td_path / ".rabbit-auto-evolve-running"
+    running.write_text(f"pid={FOREIGN_PID} ts=2026-01-01T00:00:00Z session")
+    r = _run(end_tick, ["--force"], td_path,
+             extra_env={"CLAUDE_SESSION_PID": OWNER_PID})
+    if r.returncode != 0:
+        fail_t("end-tick/force-foreign",
+               f"expected exit 0, got {r.returncode}; stderr={r.stderr!r}")
+    elif running.exists():
+        fail_t("end-tick/force-foreign",
+               "--force did not delete the foreign-PID marker")
+    else:
+        ok("end-tick/force-foreign",
+           "--force deletes a foreign-PID marker")
+
+# --- t18: absent marker with an owner env is a clean no-op (exit 0) ---
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    r = _run(end_tick, [], td_path, extra_env={"CLAUDE_SESSION_PID": OWNER_PID})
+    if r.returncode != 0:
+        fail_t("end-tick/absent-owner-aware",
+               f"expected exit 0 when marker absent, got {r.returncode}; "
+               f"stderr={r.stderr!r}")
+    elif (td_path / ".rabbit-auto-evolve-running").exists():
+        fail_t("end-tick/absent-owner-aware",
+               "no marker should have been created")
+    else:
+        ok("end-tick/absent-owner-aware", "absent marker is a clean no-op")
+
+# --- t19: PID-less marker is deleted (unknown-self safety) ---
+with tempfile.TemporaryDirectory() as td:
+    td_path = Path(td)
+    running = td_path / ".rabbit-auto-evolve-running"
+    running.write_text("ts=2026-01-01T00:00:00Z session")
+    r = _run(end_tick, [], td_path, extra_env={"CLAUDE_SESSION_PID": OWNER_PID})
+    if r.returncode != 0:
+        fail_t("end-tick/pidless-deleted",
+               f"expected exit 0, got {r.returncode}; stderr={r.stderr!r}")
+    elif running.exists():
+        fail_t("end-tick/pidless-deleted",
+               "PID-less marker still present (should be deleted)")
+    else:
+        ok("end-tick/pidless-deleted",
+           "PID-less/malformed marker deleted (unknown-self safety)")
 
 print()
 print(f"Results: {pass_n} passed, {fail_n} failed")
