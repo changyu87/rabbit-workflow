@@ -1,6 +1,6 @@
 ---
 feature: rabbit-auto-evolve
-version: 0.100.4
+version: 0.101.0
 owner: rabbit-workflow team
 template_version: 2.0.0
 deprecation_criterion: when Claude Code or rabbit gains a native always-on autonomous-agent mode that supersedes this skill
@@ -3519,7 +3519,10 @@ summary is restated here.
     `Closes/Fixes/Resolves #N` set) whose journal entry exists is promoted — no
     new write site. `run-post-merge.py` prunes the journal where it clears
     `pending_post_merge` (a tick whose entries are all `completed`/`aborted` has
-    its key dropped, bounding on-disk growth).
+    its key dropped, bounding on-disk growth). A journal-live issue CLOSED
+    OUTSIDE a tracked merge is additionally reconciled to terminal by
+    `reconcile-labels.py` against authoritative native GitHub state (Inv 55), so
+    both the `in_flight` projection and the GC converge on it.
 
     ### `in_flight` subsumption and off-ramp
 
@@ -3556,7 +3559,26 @@ summary is restated here.
     `rabbit-issue/scripts/_gh.ensure_labels`, declared in `contract.md`
     `invokes.modules` — never a cross-feature edit). `gh`/network failure is
     logged and the reconcile continues, NEVER crashing the tick (label hygiene
-    must not block evolution, like the Inv 49 sweep). The reconcile fires at
+    must not block evolution, like the Inv 49 sweep).
+
+    **Native CLOSED state is authoritative over the on-disk journal.** The
+    journal records a dispatch's status locally, so an issue CLOSED outside the
+    loop (resolved as duplicate, closed by a maintainer, or merged elsewhere)
+    leaves a stale `dispatched`/`pr_open` entry that would otherwise report the
+    issue as a phantom `in_flight` (via the Inv 54 projection) and keep the
+    `in-progress` label stuck on it indefinitely. So the reconcile resolves each
+    journal-live issue's native GitHub state and, for any it finds CLOSED —
+    the same authoritative-native-state pattern as Inv 60 — (i) marks that entry
+    terminal (`completed`) in an atomic journal write-back, so the gh-free
+    `status-report.py` projection excludes it on the next read and the
+    `run-post-merge.py` GC (Inv 54) can prune the drained tick, and (ii) STRIPs
+    `in-progress` from the closed issue. To reach a closed issue's stale label
+    the label listing widens to `--state all`. A transient `gh` view failure is
+    conservative: the entry is left untouched, never de-listed on a network
+    error. The write-back is idempotent — a second run against an
+    already-reconciled journal makes no mutation.
+
+    The reconcile fires at
     THREE touchpoints, each a SCRIPTED invocation of `reconcile-labels.py` — the
     logic stays in the script; a caller only triggers it, per the
     script-backed-orchestration standard (the SKILL invokes the script, never
@@ -3574,7 +3596,10 @@ summary is restated here.
     both paths; (a) is a dispatcher-triggered SCRIPTED invocation, NOT a
     hand-assembled label step. Any call failing is recorded but never fails the
     tick. Enforced by `test-reconcile-labels.py` (add/strip; idempotent;
-    self-heal; graceful `gh` failure; empty-journal no-op),
+    self-heal; graceful `gh` failure; empty-journal no-op; and the
+    native-CLOSED reconciliation — a closed journal-live entry is marked
+    terminal, its stale label stripped, and `status-report.py`'s `in_flight`
+    excludes it; a `gh` view failure leaves a live entry untouched),
     `test-run-tick-phases.py` (before merge AND after persist), and
     `test-tick-skill.py` (phase-6 record-all → reconcile → Agent order).
 
