@@ -14,6 +14,10 @@ live repo's contents. Behaviours covered:
       total_delta == 0.
   t5: `diff` surfaces per_artifact before/after/delta and removed_paths.
   t6: invocation error (unknown subcommand / bad diff arity) exits 2.
+  t7: a valid UTF-8 file whose 4 KiB sniff boundary splits a multibyte
+      character (em-dash U+2014) is still classified as text and counted.
+  t8: a file with genuinely invalid UTF-8 bytes is still classified as
+      non-text and excluded from the count.
 
 Non-interactive. Exits non-zero on failure.
 
@@ -154,6 +158,41 @@ if r1.returncode == 2 and r2.returncode == 2:
     ok("t6", "invocation errors exit 2")
 else:
     fail("t6", f"expected exit 2 both; got {r1.returncode}, {r2.returncode}")
+
+# t7: multibyte UTF-8 char straddling the 4096-byte sniff boundary is text.
+# The em-dash U+2014 encodes to 3 bytes (0xe2 0x80 0x94). Placing it so it
+# starts at byte offset 4094 means read(4096) captures only its first two
+# bytes; the truncated trailing sequence must NOT cause a text file to be
+# misclassified as binary.
+with tempfile.TemporaryDirectory() as tmp:
+    doc = os.path.join(tmp, "spec.md")
+    with open(doc, "wb") as f:
+        f.write(b"a" * 4094)              # bytes 0..4093
+        f.write("—".encode("utf-8"))  # bytes 4094,4095,4096 (straddles 4095/4096)
+        f.write(b"\ntail line\n")
+    r = run("count", doc)
+    if r.returncode != 0:
+        fail("t7", f"count exited {r.returncode}; stderr={r.stderr}")
+    else:
+        data = json.loads(r.stdout)
+        key = os.path.normpath(doc)
+        if key in data and data.get("__total__", 0) > 0:
+            ok("t7", "text with a boundary-split multibyte char is counted")
+        else:
+            fail("t7", f"boundary-split text file misclassified: {data}")
+
+# t8: genuinely invalid UTF-8 bytes must still classify as non-text.
+with tempfile.TemporaryDirectory() as tmp:
+    bad = os.path.join(tmp, "bad.dat")
+    with open(bad, "wb") as f:
+        f.write(b"hello\xffworld\n")  # 0xff is not valid UTF-8
+    r = run("count", bad)
+    data = json.loads(r.stdout)
+    key = os.path.normpath(bad)
+    if r.returncode == 0 and key not in data and data.get("__total__") == 0:
+        ok("t8", "genuinely invalid UTF-8 bytes still classify as non-text")
+    else:
+        fail("t8", f"invalid-bytes file wrongly accepted: rc={r.returncode}; {data}")
 
 print()
 print(f"Results: {PASS} passed, {FAIL} failed")
