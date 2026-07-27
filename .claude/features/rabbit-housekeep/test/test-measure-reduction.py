@@ -316,8 +316,8 @@ with tempfile.TemporaryDirectory() as tmp:
 with tempfile.TemporaryDirectory() as tmp:
     fp = os.path.join(tmp, "boundary.md")
     # 4095 ASCII bytes, then the 3-byte em-dash (first byte at offset 4095),
-    # then a newline. The file is 2 logical lines (no interior newline before
-    # the em-dash line -> one content line + trailing newline == 1 line here).
+    # then a newline: a single logical line whose multibyte char straddles the
+    # sniff edge. The sniff reads bytes 0..4095, ending mid em-dash sequence.
     data = b"a" * 4095 + "—".encode("utf-8") + b"\n"
     assert data[4095] == 0xE2  # em-dash first byte straddles the sniff edge
     with open(fp, "wb") as f:
