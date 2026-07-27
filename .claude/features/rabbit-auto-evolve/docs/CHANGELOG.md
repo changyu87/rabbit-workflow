@@ -16,6 +16,22 @@ authoritative).
 
 ## Version notes
 
+- **v0.101.1 — 2026-07-27** — #1222. `end-tick.py` marker teardown is now
+  OWNER-AWARE by default (Inv 20). The skip-path `run end-tick.py` step could
+  clobber a live sibling tick's `.rabbit-auto-evolve-running` guard: a
+  heartbeat tick firing while a prior tick's dispatch is still in flight
+  (croncreate session-reuse) skips with reason `tick-running`, but the literal
+  teardown deleted the in-flight tick's marker, removing the guard and risking
+  a concurrent double-dispatch of the same OPEN issue. `end-tick.py` now reads
+  the marker's recorded durable owner PID (resolved the SAME way the writer
+  stamps it via `start-loop.py._durable_owner_pid`) and deletes the marker ONLY
+  when the owner matches; a FOREIGN live marker is left intact; a PID-less /
+  malformed marker is deleted (unknown-self safety); an absent marker stays a
+  clean no-op. A new `--force` flag opts into unconditional teardown for the
+  `off` full-teardown caller. SKILL.md skip-path guidance updated to note the
+  owner-aware no-op. Regression tests: foreign-PID intact, own-PID deleted,
+  `--force` deletes a foreign marker, absent no-op, PID-less deleted.
+
 - **v0.101.0 — 2026-07-27** — #1220. Native GitHub CLOSED state is now
   authoritative over the on-disk dispatch journal (Inv 55). An issue closed
   outside a tracked merge (duplicate, maintainer close, elsewhere-merge) left a

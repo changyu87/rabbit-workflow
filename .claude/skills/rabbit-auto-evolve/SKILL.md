@@ -1,6 +1,6 @@
 ---
 name: rabbit-auto-evolve
-version: 0.101.0
+version: 0.101.1
 owner: rabbit-workflow team
 deprecation_criterion: when Claude Code or rabbit gains a native always-on autonomous-agent mode that supersedes this skill
 description: Self-driving rabbit loop that continuously fetches open actionable GitHub issues (valid `feature:` + `priority:` label), triages each one, dispatches TDD subagents to implement actionable work, merges approved PRs into the integration target, tags versioned releases, and is fired on a fixed cadence by a system cron (installed at `on`) until the user issues an explicit stop. Invoke for any natural-language phrasing matching "start auto-evolve", "stop the loop", "auto-evolve status", "let rabbit run", "begin autonomous evolve", "enter auto evolve mode" / "enter auto-evolve mode" (the unhyphenated "auto evolve" spelling counts too), "turn on autonomous evolve" / "enable autonomous evolve", "resume the loop", or any `/rabbit-auto-evolve <subcommand>` form. Invoking `start` from a fresh state auto-routes to `on` and prompts for a Claude restart — no need to run `on` manually first.
@@ -160,7 +160,10 @@ type `/rabbit-auto-evolve on` themselves.
    never false-skips on a marker it itself wrote. On a pre-dispatch
    `{"action":"skip",...}` (sync-fail, stop, abort, or a FRESH marker from a
    DIFFERENT live tick — `reason: tick-running`) do NOT start a second tick:
-   run `end-tick.py` and end the turn. On `{"action":"proceed",...}` continue
+   run `end-tick.py` and end the turn. `end-tick.py` is OWNER-AWARE (Inv 20),
+   so on the `tick-running` case it leaves the FOREIGN marker intact — the
+   in-flight tick's guard is preserved and cannot be clobbered. On
+   `{"action":"proceed",...}` continue
    to Phase 6. Phase 12 runs `schedule-decision.py` (Inv 33) and the dispatcher
    schedules the immediate-refire when work remains — see "Scheduling" below.
 3. End the turn. The HOUSEKEEPING tick is fired by the **system cron**
@@ -346,8 +349,10 @@ mutation). The deterministic walk runs in two segments around Phase 6:
    paths, is what stops a path from false-skipping on a marker it itself wrote.
    On `{"action":"skip",...}` a clean short-circuit fired (sync-fail, stop,
    abort, or a FRESH marker from a different live tick — `tick-running`) — run
-   `end-tick.py` and end the turn. On `{"action":"proceed",...}` continue to
-   Phase 6. If the result carries `"refire_owed": true`, the PRIOR tick's
+   `end-tick.py` and end the turn. Because `end-tick.py` is OWNER-AWARE
+   (Inv 20), on the `tick-running` case it leaves the FOREIGN marker intact,
+   so the in-flight tick's guard is never clobbered. On
+   `{"action":"proceed",...}` continue to Phase 6. If the result carries `"refire_owed": true`, the PRIOR tick's
    immediate-refire one-shot was dropped (the dispatcher likely ended the turn
    without the `CronCreate`); the loop self-heals because THIS tick will itself
    re-decide the schedule at Phase 12 — but treat it as a signal to be careful
@@ -678,7 +683,13 @@ The four named exit paths are:
   in the error-handler tail before ending the turn.
 
 `end-tick.py` is idempotent: re-invoking when the marker is already
-absent is a clean no-op (exit 0).
+absent is a clean no-op (exit 0). Its teardown is OWNER-SCOPED by default
+(Inv 20): it deletes the running marker only when the recorded durable owner
+PID matches the current owner (or the marker is PID-less / malformed), and
+leaves a FOREIGN live marker intact so a heartbeat tick that skips with reason
+`tick-running` cannot clobber a sibling tick's guard. The `off` full teardown
+(`set-evolve-mode.py off`) removes the marker unconditionally; a caller that
+needs that from `end-tick.py` directly passes `--force`.
 
 Per Inv 37 (g), every tick records its execution trace to the per-tick
 observability log: at tick START (phase 0, after `log-tick.py rotate`) emit a

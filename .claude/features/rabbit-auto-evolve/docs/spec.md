@@ -1,6 +1,6 @@
 ---
 feature: rabbit-auto-evolve
-version: 0.101.0
+version: 0.101.1
 owner: rabbit-workflow team
 template_version: 2.0.0
 deprecation_criterion: when Claude Code or rabbit gains a native always-on autonomous-agent mode that supersedes this skill
@@ -1357,21 +1357,23 @@ summary is restated here.
     - Error abort (unexpected exception in any phase).
 
     `end-tick.py` deletes `.rabbit-auto-evolve-running` (mirror of the
-    shared phase-walk's running-marker write, Inv 42). Idempotent: missing
-    marker is a no-op. Without this, the running marker leaks across
-    sessions and the user has to `rm -f` it manually — which scope-guard
-    correctly denies.
+    shared phase-walk's running-marker write, Inv 42). Teardown is
+    OWNER-SCOPED by default: it resolves the current durable owner PID
+    the SAME way the writer stamps it (importing
+    `start-loop.py._durable_owner_pid`) and deletes a PRESENT marker only when
+    the recorded `pid=<n>` matches (own) or is PID-less/malformed
+    (unknown-self); a FOREIGN marker is LEFT intact, so a `tick-running` skip
+    (Inv 35) running `end-tick.py` cannot clobber a sibling tick's guard.
+    Absent marker is a no-op; exit 0 always; `--force` deletes unconditionally.
 
     SKILL.md's tick documentation MUST show the `end-tick.py`
     invocation in EVERY documented exit path, not only the
     happy-path final phase.
 
-    Enforced by `test/test-loop-markers.py` (round-trip:
-    pre-create the running marker, invoke `end-tick.py`, assert
-    it's gone; idempotency: invoke again with marker absent,
-    exit 0) and `test/test-start-stop-skill.py` (asserts
-    SKILL.md tick documentation contains
-    `.claude/features/rabbit-auto-evolve/scripts/end-tick.py`).
+    Enforced by `test/test-loop-markers.py` (round-trip delete; idempotent
+    absent no-op; owner-scoped: foreign intact, own deleted, PID-less deleted,
+    `--force` deletes a foreign marker) and `test/test-start-stop-skill.py`
+    (SKILL.md tick docs contain the `end-tick.py` invocation).
 
 21. **`check-preconditions.py` owns start preconditions.** The
     CLI `python3 .claude/features/rabbit-auto-evolve/scripts/check-preconditions.py`
