@@ -19,10 +19,12 @@ live repo's contents. Behaviours covered:
       and EXCLUDES test/ and docs/CHANGELOG.md, so when the wave slims docs
       but adds its mandated housekeeping test, the doc-scoped diff still
       reports reduced=true (the #1187 failure mode, fixed).
+  t10: a valid UTF-8 text file whose multibyte char straddles the 4096-byte
+      sniff boundary is still classified as text and counted (#1217).
 
 Non-interactive. Exits non-zero on failure.
 
-Version: 0.2.0
+Version: 0.3.0
 Owner: rabbit-workflow team
 Deprecation criterion: when rabbit-housekeep is retired.
 """
@@ -304,6 +306,32 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         fail("t9", f"code_keys={code_keys}; total={code_data.get('__total__')}; "
                    f"d_code={d_code}")
+
+# t10: a valid UTF-8 text file whose multibyte char STRADDLES the 4096-byte
+# sniff boundary must still be classified as text and counted (#1217). The
+# em-dash 0xe2 0x80 0x94 is pinned so its first byte lands at offset 4095:
+# the first 4096-byte sniff chunk ends mid-sequence. A naive
+# chunk.decode("utf-8") raises UnicodeDecodeError on the truncated trailing
+# bytes and drops the file; an incremental decoder buffers it and keeps it.
+with tempfile.TemporaryDirectory() as tmp:
+    fp = os.path.join(tmp, "boundary.md")
+    # 4095 ASCII bytes, then the 3-byte em-dash (first byte at offset 4095),
+    # then a newline: a single logical line whose multibyte char straddles the
+    # sniff edge. The sniff reads bytes 0..4095, ending mid em-dash sequence.
+    data = b"a" * 4095 + "—".encode("utf-8") + b"\n"
+    assert data[4095] == 0xE2  # em-dash first byte straddles the sniff edge
+    with open(fp, "wb") as f:
+        f.write(data)
+    r = run("count", fp)
+    counted = json.loads(r.stdout) if r.returncode == 0 else {}
+    key = os.path.normpath(fp)
+    if (r.returncode == 0 and key in counted
+            and counted.get("__total__", 0) >= 1):
+        ok("t10", "valid UTF-8 with a multibyte char across the 4096-byte "
+                  "boundary is counted as text (#1217)")
+    else:
+        fail("t10", f"boundary UTF-8 file dropped: rc={r.returncode}; "
+                    f"data={counted}")
 
 print()
 print(f"Results: {PASS} passed, {FAIL} failed")
