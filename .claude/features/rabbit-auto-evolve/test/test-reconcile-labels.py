@@ -333,6 +333,147 @@ else:
     fail(f"G: expected a `gh label create in-progress` call; got {creates}")
 
 
+# ---------------------------------------------------------------------------
+# Scenario H — native CLOSED state is authoritative over the journal (#1220)
+# ---------------------------------------------------------------------------
+# A journal-live entry (#11 dispatched) whose issue has been CLOSED on GitHub
+# outside the loop, and which still carries the in-progress label. The reconcile
+# must, treating native state as authoritative:
+#   - NOT add the label (the issue is closed).
+#   - STRIP the stale in-progress label from the closed issue.
+#   - RECONCILE the journal: mark #11's entry terminal (completed) and write it
+#     back, so the gh-free status-report.py in_flight projection excludes it.
+# A co-live OPEN issue (#12 dispatched) is unaffected: it still gets the label
+# and stays in in_flight.
+STATUS_SCRIPT = os.path.normpath(
+    os.path.join(HERE, "..", "scripts", "status-report.py"))
+
+
+def run_keep_state(journal, list_fixture, view_fixture):
+    """Like run(), but keep the tempdir so the reconciled state file and a
+    follow-up status-report.py run can be inspected. Returns
+    (rc, calls, state_after, in_flight_after)."""
+    tmp = tempfile.mkdtemp()
+    state_dir = os.path.join(tmp, ".rabbit")
+    os.makedirs(state_dir)
+    state = {"schema_version": "1.4.0", "updated_at": "2026-06-05T00:00:00Z",
+             "queue": [], "last_merged_sha": None, "last_tagged_version": None,
+             "consecutive_failures": 0, "stop_requested": False,
+             "restart_needed": None, "dispatch_journal": journal}
+    state_path = os.path.join(state_dir, "auto-evolve-state.json")
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+
+    gh_log = os.path.join(tmp, "gh.log")
+    list_path = os.path.join(tmp, "list.json")
+    view_path = os.path.join(tmp, "view.json")
+    with open(list_path, "w") as f:
+        json.dump(list_fixture, f)
+    with open(view_path, "w") as f:
+        json.dump(view_fixture, f)
+
+    shim_dir = os.path.join(tmp, "bin")
+    os.makedirs(shim_dir)
+    shim_path = os.path.join(shim_dir, "gh")
+    with open(shim_path, "w") as f:
+        f.write(SHIM)
+    os.chmod(shim_path, stat.S_IRWXU)
+
+    env = os.environ.copy()
+    env["PATH"] = shim_dir + os.pathsep + env.get("PATH", "")
+    env["RABBIT_AUTO_EVOLVE_STATE_DIR"] = state_dir
+    env["RABBIT_ISSUE_REPO"] = "owner/repo"
+    env["GH_LOG"] = gh_log
+    env["GH_LIST_FIXTURE"] = list_path
+    env["GH_VIEW_FIXTURE"] = view_path
+
+    proc = subprocess.run([sys.executable, SCRIPT], capture_output=True,
+                          text=True, env=env)
+    calls = []
+    if os.path.exists(gh_log):
+        with open(gh_log) as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    calls.append(json.loads(line))
+
+    with open(state_path) as f:
+        state_after = json.load(f)
+
+    # status-report.py is gh-free: it reads the reconciled state file only.
+    senv = os.environ.copy()
+    senv["RABBIT_AUTO_EVOLVE_REPO_ROOT"] = tmp
+    sproc = subprocess.run([sys.executable, STATUS_SCRIPT], capture_output=True,
+                           text=True, env=senv)
+    in_flight_after = json.loads(sproc.stdout).get("in_flight", []) \
+        if sproc.returncode == 0 else None
+    return proc.returncode, calls, state_after, in_flight_after
+
+
+# #11 dispatched (journal-live) but CLOSED on GitHub + still labelled.
+# #12 dispatched (journal-live) and OPEN, missing label.
+journal_h = {"t1": _tick(_entry(11, "dispatched"), _entry(12, "dispatched"))}
+# GitHub label list (--state all) currently shows #11 carrying in-progress.
+list_fixture_h = [{"number": 11}]
+view_fixture_h = {
+    "11": {"number": 11, "state": "CLOSED", "labels": [{"name": LABEL}]},
+    "12": {"number": 12, "state": "OPEN", "labels": []},
+}
+rc, calls, state_after, in_flight_after = run_keep_state(
+    journal_h, list_fixture_h, view_fixture_h)
+e = edits_for(calls)
+if rc == 0:
+    ok("H: reconcile exits 0 with a closed journal-live issue")
+else:
+    fail(f"H: reconcile should exit 0; rc={rc}")
+if 11 not in e or not e.get(11, {}).get("add"):
+    ok("H: closed issue #11 is NOT add-labelled")
+else:
+    fail(f"H: #11 (closed) should not be add-labelled; got {e.get(11)}")
+if e.get(11, {}).get("remove") == {LABEL}:
+    ok("H: stale in-progress label is STRIPPED from closed issue #11")
+else:
+    fail(f"H: #11 should be remove-labelled; got {e.get(11)}")
+if e.get(12, {}).get("add") == {LABEL}:
+    ok("H: co-live OPEN issue #12 is still add-labelled")
+else:
+    fail(f"H: #12 (open, live) should be add-labelled; got {e.get(12)}")
+# Journal reconciled: #11's entry marked terminal; #12 still dispatched.
+entries = state_after.get("dispatch_journal", {}).get("t1", {}).get("entries", [])
+by_issue = {en["issue"]: en["status"] for en in entries}
+if by_issue.get(11) in ("completed", "aborted"):
+    ok("H: closed issue #11 journal entry reconciled to terminal")
+else:
+    fail(f"H: #11 journal entry should be terminal; got {by_issue.get(11)!r}")
+if by_issue.get(12) == "dispatched":
+    ok("H: open live issue #12 journal entry left dispatched")
+else:
+    fail(f"H: #12 journal entry should stay dispatched; got {by_issue.get(12)!r}")
+# status-report.py (gh-free) now excludes the closed issue from in_flight.
+if in_flight_after == [12]:
+    ok("H: status-report in_flight excludes the closed issue (only [12])")
+else:
+    fail(f"H: status-report in_flight should be [12]; got {in_flight_after!r}")
+
+
+# ---------------------------------------------------------------------------
+# Scenario I — conservative on gh failure: a live entry is not de-listed
+# ---------------------------------------------------------------------------
+# A gh view failure for a live issue must never mark it terminal (a transient
+# gh error must not silently de-list an in-flight issue). #13's view FAILS
+# (absent from the view fixture -> shim exits 1).
+journal_i = {"t1": _tick(_entry(13, "dispatched"))}
+rc, calls, state_after, in_flight_after = run_keep_state(
+    journal_i, [], {})
+entries = state_after.get("dispatch_journal", {}).get("t1", {}).get("entries", [])
+by_issue = {en["issue"]: en["status"] for en in entries}
+if rc == 0 and by_issue.get(13) == "dispatched":
+    ok("I: a gh view failure leaves the live entry untouched (conservative)")
+else:
+    fail(f"I: #13 should stay dispatched on gh failure; rc={rc} "
+         f"status={by_issue.get(13)!r}")
+
+
 print()
 if FAIL:
     print("RESULT: FAIL", file=sys.stderr)
