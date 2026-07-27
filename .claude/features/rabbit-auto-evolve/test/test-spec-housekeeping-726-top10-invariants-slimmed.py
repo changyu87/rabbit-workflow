@@ -151,7 +151,14 @@ BASELINE_TOTAL_LINES = 3594
 # flow re-arms it via the existing idempotent bootstrap; ~66 lines across the invariant body, its
 # enforced-by, and the schedule-decision script-table-row extension) is additive, so the ceiling
 # is raised once more to absorb it.
-MAX_TOTAL_LINES = 4250
+# The native-CLOSED journal-reconciliation amendment to Inv 55 (#1220: native GitHub CLOSED state
+# is authoritative over the on-disk dispatch journal — reconcile-labels.py marks a journal-live
+# entry terminal when its issue is CLOSED outside a tracked merge so the gh-free status-report.py
+# in_flight projection excludes it and the GC prunes the drained tick, strips the stale in-progress
+# label via a `--state all` listing, and is conservative on a gh view failure; ~26 lines across the
+# Inv 55 paragraph, the Inv 54 lifecycle note, and the enforced-by extension) is additive, so the
+# ceiling is raised once more to absorb it.
+MAX_TOTAL_LINES = 4270
 
 # Load-bearing literals carried by the ten slimmed invariants (Inv 3, 32, 4, 6, 7,
 # 30, 56, 1, 18, 29). Each is a script name, schema field, decision token, or a

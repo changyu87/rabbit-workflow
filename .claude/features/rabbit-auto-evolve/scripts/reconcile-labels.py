@@ -8,10 +8,24 @@ only on disk. This per-tick RECONCILE reflects the live set onto the sanctioned
 observer:
 
   - ADD    `in-progress` to every live-set issue that is OPEN and lacks it.
-  - STRIP  `in-progress` from every OPEN issue that carries it but is NOT in the
-           live set (status completed/aborted, pruned from the journal, or never
-           tracked) — so a crashed/interrupted tick's stale label is corrected
-           on the NEXT tick (self-healing, mirroring Inv 42 / Inv 35).
+  - STRIP  `in-progress` from every issue that carries it but is NOT in the
+           OPEN live set (status completed/aborted, pruned from the journal,
+           never tracked, or CLOSED outside the loop) — so a crashed/interrupted
+           tick's stale label is corrected on the NEXT tick (self-healing,
+           mirroring Inv 42 / Inv 35).
+
+Native CLOSED state is authoritative over the on-disk journal (Inv 55, issue
+#1220). A journal-live (`dispatched`/`pr_open`) issue CLOSED outside a tracked
+merge — resolved as duplicate, closed by a maintainer, merged elsewhere —
+would otherwise report as a phantom `in_flight` (via the Inv 54 projection) and
+keep `in-progress` stuck on it forever. So this reconcile resolves each
+journal-live issue's native GitHub state and, for any it finds CLOSED, marks
+that journal entry terminal (`completed`) in an atomic write-back — so the
+gh-free `status-report.py` projection excludes it on the next read and the
+`run-post-merge.py` GC prunes the drained tick — and STRIPs its stale label.
+The label listing widens to `--state all` so a closed issue's label is
+reachable. A transient `gh` view failure is conservative: the entry is left
+untouched, never de-listed on a network error.
 
 It is deterministic and idempotent: the action is purely a function of the
 journal-derived live set and the issues' current GitHub label state, so a
@@ -35,7 +49,7 @@ exit is reserved for a genuine invocation error.
 State dir resolves via RABBIT_AUTO_EVOLVE_STATE_DIR, else `<cwd>/.rabbit`
 (matching the sibling phase scripts).
 
-Version: 1.0.0
+Version: 1.1.0
 Owner: rabbit-workflow team (rabbit-auto-evolve)
 Deprecation criterion: when Claude Code or rabbit gains a native always-on
 autonomous-agent mode that supersedes this skill.
@@ -83,14 +97,58 @@ def _state_dir() -> str:
     return os.path.join(os.getcwd(), ".rabbit")
 
 
+def _state_path() -> str:
+    return os.path.join(_state_dir(), "auto-evolve-state.json")
+
+
 def _read_state() -> dict:
-    path = os.path.join(_state_dir(), "auto-evolve-state.json")
     try:
-        with open(path) as f:
+        with open(_state_path()) as f:
             data = json.load(f)
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _write_state(state: dict) -> None:
+    """Atomically persist the reconciled state (temp+rename), mirroring
+    run-post-merge.py's journal write. Best-effort: a write error is logged to
+    stderr and never crashes the tick (label hygiene must not block evolution)."""
+    path = _state_path()
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        sys.stderr.write(f"reconcile-labels: cannot write reconciled state: {e}\n")
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _mark_terminal(state: dict, closed: set) -> bool:
+    """Mark every `dispatched`/`pr_open` journal entry whose issue is in
+    `closed` as terminal (`completed`), reconciling the on-disk journal against
+    authoritative native CLOSED state (Inv 55). Mutates `state` in place;
+    returns True iff any entry changed (so the write-back stays idempotent)."""
+    journal = state.get("dispatch_journal")
+    if not isinstance(journal, dict) or not closed:
+        return False
+    live = {"dispatched", "pr_open"}
+    changed = False
+    for tick in journal.values():
+        if not isinstance(tick, dict):
+            continue
+        for e in tick.get("entries", []):
+            if not isinstance(e, dict):
+                continue
+            if e.get("issue") in closed and e.get("status") in live:
+                e["status"] = "completed"
+                changed = True
+    return changed
 
 
 def _live_set(state: dict) -> set:
@@ -122,9 +180,11 @@ def _gh_json(args: list):
         return None
 
 
-def _labelled_open_issues(slug: str) -> set:
-    """The set of OPEN issue numbers currently carrying `in-progress`."""
-    data = _gh_json(["issue", "list", "-R", slug, "--state", "open",
+def _labelled_issues(slug: str) -> set:
+    """The set of issue numbers currently carrying `in-progress`, across OPEN
+    AND CLOSED (`--state all`) so a stale label left on a CLOSED issue is
+    reachable for stripping (Inv 55, issue #1220)."""
+    data = _gh_json(["issue", "list", "-R", slug, "--state", "all",
                      "--label", LABEL, "--json", "number", "--limit", "500"])
     if not isinstance(data, list):
         return set()
@@ -171,36 +231,60 @@ def reconcile() -> dict:
     except Exception as e:  # never let label bootstrap crash the tick
         sys.stderr.write(f"reconcile-labels: ensure_labels failed: {e}\n")
 
-    live = _live_set(_read_state())
-    labelled = _labelled_open_issues(slug)
+    state = _read_state()
+    raw_live = _live_set(state)
+    labelled = _labelled_issues(slug)
+
+    # Resolve each journal-live issue's native GitHub state ONCE (Inv 55). A
+    # view failure is conservative: keep the issue live (never de-list it on a
+    # transient gh error). Partition into the OPEN live set (drives label add)
+    # and the CLOSED set (drives journal reconciliation + label strip).
+    views = {}
+    open_live, closed_live = set(), set()
+    for number in sorted(raw_live):
+        view = _issue_view(slug, number)
+        if view is None:
+            open_live.add(number)  # gh failure logged; keep live (conservative)
+            continue
+        views[number] = view
+        if str(view.get("state", "")).upper() == "OPEN":
+            open_live.add(number)
+        else:
+            closed_live.add(number)
 
     added, removed = [], []
 
-    # ADD to live-set issues that are OPEN and missing the label.
-    for number in sorted(live):
+    # ADD to OPEN live-set issues missing the label.
+    for number in sorted(open_live):
         if number in labelled:
             continue  # already labelled -> no-op (idempotent)
-        view = _issue_view(slug, number)
+        view = views.get(number)
         if view is None:
-            continue  # gh failure already logged; skip gracefully
-        if str(view.get("state", "")).upper() != "OPEN":
-            continue  # only OPEN issues carry the live label
+            continue  # gh view failed; skip add gracefully
         if LABEL in _issue_label_names(view):
             continue  # raced/already labelled
         _edit_label(slug, number, "--add-label")
         added.append(number)
 
-    # STRIP from labelled OPEN issues no longer in the live set.
-    for number in sorted(labelled - live):
+    # STRIP from labelled issues no longer in the OPEN live set — stale OPEN
+    # leftovers AND issues CLOSED outside the loop (Inv 55).
+    for number in sorted(labelled - open_live):
         _edit_label(slug, number, "--remove-label")
         removed.append(number)
+
+    # Reconcile the on-disk journal against native CLOSED state: mark the
+    # closed live entries terminal and write back (idempotent — only when a
+    # status actually changed) so status-report.py's projection excludes them.
+    if _mark_terminal(state, closed_live):
+        _write_state(state)
 
     return {
         "status": "reconciled",
         "label": LABEL,
-        "live": sorted(live),
+        "live": sorted(open_live),
         "added": added,
         "removed": removed,
+        "reconciled_closed": sorted(closed_live),
     }
 
 

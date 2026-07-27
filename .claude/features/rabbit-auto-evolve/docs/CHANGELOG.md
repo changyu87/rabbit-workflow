@@ -16,6 +16,21 @@ authoritative).
 
 ## Version notes
 
+- **v0.101.0 — 2026-07-27** — #1220. Native GitHub CLOSED state is now
+  authoritative over the on-disk dispatch journal (Inv 55). An issue closed
+  outside a tracked merge (duplicate, maintainer close, elsewhere-merge) left a
+  stale `dispatched`/`pr_open` journal entry, so `status-report.py` reported it
+  as a phantom `in_flight` and `reconcile-labels.py` left the `in-progress`
+  label stuck on it. `reconcile-labels.py` now resolves each journal-live
+  issue's native state and, for any it finds CLOSED, marks that journal entry
+  terminal (`completed`) in an atomic write-back — so the gh-free
+  `status-report.py` projection excludes it next read and the
+  `run-post-merge.py` GC prunes the drained tick — and strips the stale label
+  (the label listing widens to `--state all` to reach a closed issue). A `gh`
+  view failure is conservative: a live entry is never de-listed on a network
+  error. Regression tests: a closed journal-live entry is stripped, marked
+  terminal, and excluded from `status-report.py`'s `in_flight`; a gh view
+  failure leaves the live entry untouched. `reconcile-labels.py` 1.0.0 → 1.1.0.
 - **v0.100.4 — 2026-06-13** — #1185 (housekeeping). Doc-only fix. Scrubbed
   nine bare `#NNNN` historical-burden issue/PR provenance tags from the
   spec.md / contract.md BODY surfaces that reddened the contract gate
