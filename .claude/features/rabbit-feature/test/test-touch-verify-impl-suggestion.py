@@ -71,9 +71,17 @@ def _run(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _init_repo(root: Path) -> None:
+    """Anchor the companion's repo-root walk (it looks for a `.git` entry) at
+    `root` so `.rabbit/impl-suggestion-*.json` resolves under the temp tree."""
+    if not (root / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+
+
 def _make_feature(root: Path, name: str) -> Path:
     """Create a standalone feature dir with a flat docs/spec.md. Returns the
     spec path."""
+    _init_repo(root)
     docs = root / ".claude/features" / name / "docs"
     docs.mkdir(parents=True)
     spec = docs / "spec.md"

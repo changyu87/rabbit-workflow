@@ -1,6 +1,6 @@
 ---
 feature: rabbit-feature
-version: 1.47.0
+version: 1.48.0
 owner: rabbit-workflow team
 template_version: 2.0.0
 deprecation_criterion: When feature-touch orchestration is natively handled by the rabbit CLI or by Claude Code's native workflow mechanism.
@@ -692,6 +692,45 @@ their source path and not deployed):
     `spec-update -> test-red` gate WITHOUT `--spec-no-change-reason`. Enforced
     by `test/test-touch-reduction-intent.py`.
 
+65. **Spec authoring goes through rabbit-spec-update (procedural + enforced).**
+    In a feature-touch, spec authoring is main-session-inline via
+    `Skill(rabbit-spec-update)` (Step 3), which edits the spec AND writes a
+    fresh `.rabbit/impl-suggestion-<feature-name>.json`. Nothing structurally
+    prevents the orchestrator from RAW-editing a feature's `docs/spec.md`
+    directly — the scope-guard spec-artifact carve-out cannot see the caller,
+    so the allowance that enables the sanctioned inline rabbit-spec-update write
+    also permits a raw Edit. A raw edit silently skips the superpowers design
+    step AND the machine-first `impl-suggestion` handoff, leaving later features
+    in a multi-feature wave with a stale or absent impl-suggestion (the Step-4
+    approval gate has nothing to show and the Step-5 dispatch loses the
+    subagent's `key_invariants`/`approach`). Two halves close this gap without
+    narrowing scope-guard's carve-out (which structurally cannot see the caller)
+    and without converting spec authoring to an `Agent()` dispatch (rabbit-spec-
+    update is inline by design; wrapping it risks the `spec-rules.md` §4 illegal
+    two-level nesting rule since feature-touch is itself subagent-dispatching):
+    (a) **Procedural.** The `rabbit-feature-touch` SKILL.md Red Flags section
+        carries an entry forbidding the main session from using raw Write/Edit
+        on a feature `docs/spec.md` instead of `Skill(rabbit-spec-update)`; it
+        instructs invoking the Skill once PER feature and never replaying the
+        loaded procedure by hand for subsequent features in a multi-feature
+        wave.
+    (b) **Enforcing (deterministic, `spec-rules.md` §1 = locatable failure).**
+        The companion `feature-touch.py verify-impl-suggestion <feature-name>`
+        subcommand asserts that `.rabbit/impl-suggestion-<feature-name>.json`
+        EXISTS and is not older than the feature's resolved spec (a raw edit
+        makes the spec strictly newer than any stale/absent impl-suggestion,
+        because the sanctioned rabbit-spec-update writes the spec BEFORE the
+        impl-suggestion). On a missing impl-suggestion or a spec-newer-than-impl
+        mismatch it FAILS with a non-zero exit and an actionable message naming
+        the feature, the expected impl-suggestion path, and the resolved spec
+        path; otherwise it exits 0. The subcommand is mode-aware (it reuses the
+        same spec-path resolution as `resolve-spec-path`) and covers a single
+        feature, so the SKILL.md Step 5 invokes it once PER scoped feature
+        before TDD dispatch, covering EVERY feature in a multi-feature wave
+        rather than only the first. A no-arg invocation prints usage and exits
+        2, and the top-level usage lists the subcommand. Enforced E2E by
+        `test/test-touch-verify-impl-suggestion.py`.
+
 ## What this feature does NOT define
 
 - The TDD subagent's 8-step cycle, the `tdd-step.py` state machine, or
@@ -732,3 +771,4 @@ listed below, each tagged with the invariant(s) it covers.
 - `test-touch-vendored-worktree-cycle.py` — Inv 61
 - `test-touch-vendored-toolless-worktree.py` — Inv 62
 - `test-touch-dispatch-worktree.py` — Inv 63
+- `test-touch-verify-impl-suggestion.py` — Inv 65
